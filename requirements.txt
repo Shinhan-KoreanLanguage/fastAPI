@@ -5,10 +5,15 @@ pydantic-settings
 python-multipart
 
 # STT (Whisper 기반 한국어 음성 인식)
-# CTranslate2 기반 faster-whisper 사용 (순정 transformers 대비 CPU에서 체감 3~5배 빠르고
-# int8 양자화로 메모리도 덜 씀. GPU 없는 환경 기준 최적화)
+# CTranslate2 기반 faster-whisper 사용.
 faster-whisper
 imageio-ffmpeg  # 오디오 디코딩(wav/mp3/m4a 등)에 쓸 ffmpeg 바이너리를 pip으로 제공
+
+# faster-whisper를 GPU(CUDA)로 돌리기 위한 런타임 DLL (NVIDIA GPU 없는 환경이면
+# stt_service._load_model이 자동으로 CPU int8로 대체하므로 이 3개는 설치 안 돼도 동작함)
+nvidia-cublas-cu12
+nvidia-cudnn-cu12
+nvidia-cuda-runtime-cu12
 
 # MediaPipe (입모양/입술 랜드마크 분석)
 # 0.10.15 이상부터는 legacy Solutions API(face_mesh 등)가 제거되어 mp.solutions를 쓸 수 없으므로 버전 고정

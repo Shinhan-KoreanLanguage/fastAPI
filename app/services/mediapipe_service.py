@@ -15,7 +15,14 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
+from app.core.config import settings
+
 _face_mesh_solution = mp.solutions.face_mesh
+
+# FaceMesh 입력 프레임 최대 가로 폭(px). 이보다 크면 비율을 유지해 축소한다 -
+# 웹캠 녹화가 아니라 화면 녹화처럼 비정상적으로 큰 해상도가 들어와도 프레임당
+# 전처리 비용이 커지지 않도록 방어한다.
+_MAX_FRAME_WIDTH = 640
 
 # 얼굴 기준점 인덱스 (468 랜드마크 모델에서 널리 쓰이는 코끝·양 눈 바깥쪽 코너·입꼬리·입술 안쪽 중앙).
 NOSE_TIP_INDEX = 1
@@ -76,6 +83,15 @@ def parse_landmark_sequence(frames: list[list[list[float]]]) -> list[np.ndarray]
     return sequence
 
 
+def _downscale_if_needed(frame_bgr: np.ndarray) -> np.ndarray:
+    """프레임 가로 폭이 _MAX_FRAME_WIDTH보다 크면 비율을 유지해 축소한다."""
+    height, width = frame_bgr.shape[:2]
+    if width <= _MAX_FRAME_WIDTH:
+        return frame_bgr
+    scale = _MAX_FRAME_WIDTH / width
+    return cv2.resize(frame_bgr, (_MAX_FRAME_WIDTH, round(height * scale)), interpolation=cv2.INTER_AREA)
+
+
 def extract_raw_landmarks_from_video(video_bytes: bytes) -> list[list[list[float]]]:
     """웹캠 녹화 영상 파일에서 mediapipe(Python) FaceMesh로 프레임별 원본(정규화 이전) 468개
     랜드마크 좌표를 추출한다.
@@ -83,6 +99,10 @@ def extract_raw_landmarks_from_video(video_bytes: bytes) -> list[list[list[float
     parse_landmark_sequence 가 기대하는 것과 동일한 원본 좌표 형식으로 반환하므로,
     반환값을 그대로 JSON 저장해두면 이후 reference_landmarks/landmarks 값으로 재사용할 수 있다.
     (예: 원어민 발음 영상을 1회성으로 처리해 표준 시퀀스 DB를 구축할 때 사용)
+
+    원본 fps 그대로 모든 프레임을 FaceMesh에 태우면 CPU 환경에서 체감 지연이 크므로,
+    settings.mediapipe_target_fps 기준으로 다운샘플링한다. 분석하지 않는 프레임은
+    read() 대신 grab()만 호출해 디코딩 비용도 함께 아낀다.
     """
     with tempfile.NamedTemporaryFile(delete=False) as tmp:
         tmp.write(video_bytes)
@@ -91,18 +111,31 @@ def extract_raw_landmarks_from_video(video_bytes: bytes) -> list[list[list[float
     frames: list[list[list[float]]] = []
     try:
         capture = cv2.VideoCapture(tmp_path)
+        source_fps = capture.get(cv2.CAP_PROP_FPS) or 0
+        frame_interval = (
+            max(1, round(source_fps / settings.mediapipe_target_fps)) if source_fps > 0 else 1
+        )
+
         with _face_mesh_solution.FaceMesh(static_image_mode=False, max_num_faces=1) as face_mesh:
+            frame_index = 0
             while True:
+                if frame_index % frame_interval != 0:
+                    if not capture.grab():
+                        break
+                    frame_index += 1
+                    continue
+
                 ok, frame_bgr = capture.read()
                 if not ok:
                     break
+                frame_bgr = _downscale_if_needed(frame_bgr)
                 frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
                 result = face_mesh.process(frame_rgb)
-                if not result.multi_face_landmarks:
-                    # 얼굴/입모양 인식 실패 프레임은 건너뜀 (FUR-005 요구사항 5번 항목)
-                    continue
-                landmarks = result.multi_face_landmarks[0].landmark
-                frames.append([[point.x, point.y] for point in landmarks])
+                if result.multi_face_landmarks:
+                    landmarks = result.multi_face_landmarks[0].landmark
+                    frames.append([[point.x, point.y] for point in landmarks])
+                # 얼굴/입모양 인식 실패 프레임은 건너뜀 (FUR-005 요구사항 5번 항목)
+                frame_index += 1
         capture.release()
     finally:
         os.remove(tmp_path)

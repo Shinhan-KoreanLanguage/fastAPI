@@ -52,6 +52,12 @@ class Settings(BaseSettings):
     # 정상적인 시간축 정렬이 불가능하다고 보고 비교를 생략한다 (FUR-010 5번 요구사항).
     pitch_length_mismatch_ratio: float = 3.0
 
+    # 입모양(MediaPipe) 분석 시 초당 처리할 최대 프레임 수. 원본 fps 그대로 다 돌리면
+    # (예: 30fps 2초 영상 = 60프레임) CPU 환경에서 프레임당 수백 ms씩 걸려 체감 지연이
+    # 크다. 입모양 변화는 10fps 정도로도 DTW 비교에 충분해, 이 값으로 다운샘플링해서
+    # 처리 프레임 수 자체를 줄인다 (원본 fps보다 크면 다운샘플링 없이 그대로 처리).
+    mediapipe_target_fps: float = 10.0
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
 

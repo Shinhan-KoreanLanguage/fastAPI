@@ -1,4 +1,6 @@
 """발음 분석(STT + MediaPipe 통합) API."""
+from concurrent.futures import ThreadPoolExecutor
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy.orm import Session
 
@@ -29,18 +31,10 @@ def analyze_pronunciation(
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="빈 오디오 파일입니다.")
 
-    try:
-        recognized_text = stt_service.transcribe(audio_bytes)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=f"오디오를 처리할 수 없습니다: {e}")
-
-    try:
-        stt_accuracy = pronunciation_service.compute_stt_accuracy(target_text, recognized_text)
-    except ValueError as e:
-        # target_text에 비교할 문자가 없는 경우 - 잘못된 요청이므로 400으로 응답한다.
-        raise HTTPException(status_code=400, detail=str(e))
-
-    mouth_accuracy = None
+    # video가 왔는데 원어민 기준이 없으면 무거운 분석(STT·MediaPipe·피치)을 시작하기도
+    # 전에 바로 404로 끊는다 - 어차피 버릴 계산을 병렬로 돌려봐야 시간 낭비다.
+    video_bytes = None
+    raw_reference_landmarks = None
     if video is not None:
         raw_reference_landmarks = reference_service.get_reference_landmarks(db, target_text.strip())
         if raw_reference_landmarks is None:
@@ -48,15 +42,46 @@ def analyze_pronunciation(
                 status_code=404,
                 detail=f"'{target_text}'에 대해 등록된 원어민 기준 발음이 없습니다. 먼저 /reference 로 등록해주세요.",
             )
+        video_bytes = video.file.read()
+
+    # STT · MediaPipe 입모양 분석 · 피치 추출은 서로 결과를 참조하지 않는 독립적인
+    # 계산이다. 순서대로 돌리면 대기 시간이 그대로 더해지므로 스레드로 동시에
+    # 실행한다 (세 라이브러리 모두 무거운 연산을 C/C++ 확장에서 수행해 GIL을
+    # 놓아주므로 실제로 병렬 처리된다) - 전체 응답 시간이 셋 중 가장 오래 걸리는
+    # 하나에 가까워진다.
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        stt_future = executor.submit(stt_service.transcribe, audio_bytes)
+        pitch_future = executor.submit(pitch_service.extract_pitch_sequence, audio_bytes)
+        mouth_future = (
+            executor.submit(mediapipe_service.extract_lip_sequence_from_video, video_bytes)
+            if video_bytes is not None
+            else None
+        )
+
         try:
-            user_sequence = mediapipe_service.extract_lip_sequence_from_video(video.file.read())
-            reference_sequence = mediapipe_service.parse_landmark_sequence(raw_reference_landmarks)
-            if user_sequence and reference_sequence:
-                mouth_accuracy = mediapipe_service.compute_mouth_accuracy(
-                    user_sequence, reference_sequence, decay=settings.mouth_accuracy_decay
-                )
+            recognized_text = stt_future.result()
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"오디오를 처리할 수 없습니다: {e}")
+
+        try:
+            stt_accuracy = pronunciation_service.compute_stt_accuracy(target_text, recognized_text)
         except ValueError as e:
-            raise HTTPException(status_code=422, detail=f"입모양 데이터를 처리할 수 없습니다: {e}")
+            # target_text에 비교할 문자가 없는 경우 - 잘못된 요청이므로 400으로 응답한다.
+            raise HTTPException(status_code=400, detail=str(e))
+
+        user_pitch = pitch_future.result()
+
+        mouth_accuracy = None
+        if mouth_future is not None:
+            try:
+                user_sequence = mouth_future.result()
+                reference_sequence = mediapipe_service.parse_landmark_sequence(raw_reference_landmarks)
+                if user_sequence and reference_sequence:
+                    mouth_accuracy = mediapipe_service.compute_mouth_accuracy(
+                        user_sequence, reference_sequence, decay=settings.mouth_accuracy_decay
+                    )
+            except ValueError as e:
+                raise HTTPException(status_code=422, detail=f"입모양 데이터를 처리할 수 없습니다: {e}")
 
     final_accuracy = pronunciation_service.compute_final_accuracy(
         stt_accuracy, mouth_accuracy, settings.stt_weight, settings.mediapipe_weight
@@ -75,7 +100,7 @@ def analyze_pronunciation(
     length_mismatch = False
     syllable_scores = None
 
-    user_pitch = pitch_service.extract_pitch_sequence(audio_bytes)
+    # user_pitch는 위 병렬 실행 블록에서 이미 추출해뒀다 (STT·MediaPipe와 동시에 계산됨)
     reference_pitch = reference_service.get_reference_pitch(db, target_text.strip()) if user_pitch else None
 
     if user_pitch and reference_pitch:
