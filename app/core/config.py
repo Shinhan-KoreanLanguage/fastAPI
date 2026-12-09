@@ -33,11 +33,13 @@ class Settings(BaseSettings):
     # mediapipe_service의 비교 대상이 원본 좌표(80차원)에서 open_ratio/aspect_ratio
     # 비율 특징(2차원)으로 바뀌면서 avg_distance 값 자체가 훨씬 작아졌다. 기존
     # 좌표 기준으로 튜닝된 값(예: 0.8)을 그대로 쓰면 거의 모든 입력이 고득점으로
-    # 나오니, 이 스케일에 맞춰 다시 튜닝해야 한다 (10 안팎에서 시작해보는 것을 권장).
-    mouth_accuracy_decay: float = 8.0
+    # 나오니, 이 스케일에 맞춰 다시 튜닝해야 한다.
+    # 8.0으로는 실제 발음이 정확한 시도도 입모양 점수가 50% 안팎까지 떨어져
+    # 합격선(85%)을 못 넘기는 경우가 있어 4.0으로 완화함 (실측 기준 49% -> 70%대).
+    mouth_accuracy_decay: float = 4.0
 
     # 통합 발음 정확도가 이 값 이상이면 "맞은 것"으로 판정 (게임 점수 합격선)
-    pass_threshold: float = 85.0
+    pass_threshold: float = 80.0
 
     # 억양(피치) 유사도 채점 민감도 (지수 감쇠 상수, 단위는 세미톤 기준 평균 오차).
     # pitch_accuracy는 final_accuracy/is_correct 판정에 반영되지 않는 참고
