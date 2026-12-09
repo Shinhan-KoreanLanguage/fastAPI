@@ -21,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.v1 import pronunciation, stt
 from app.core.config import settings
 from app.core.db import Base, engine
-from app.services import stt_service
+from app.services import mediapipe_service, stt_service
 from app import models  # noqa: F401  (Base.metadata에 테이블을 등록시키기 위한 임포트)
 
 
@@ -47,6 +47,13 @@ async def lifespan(_app: FastAPI):
             stt_service._load_model(model_name)
         except Exception as e:
             print(f"[경고] STT 모델 사전 로드 실패 ({model_name}): {e}")
+
+    # MediaPipe FaceMesh도 같은 이유로 미리 초기화한다 (실측 10초 이상 걸리는
+    # TFLite 델리게이트 컴파일 비용을 첫 사용자가 떠안지 않도록).
+    try:
+        mediapipe_service.warm_up()
+    except Exception as e:
+        print(f"[경고] MediaPipe 사전 초기화 실패: {e}")
 
     yield
 

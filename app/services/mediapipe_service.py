@@ -92,6 +92,18 @@ def _downscale_if_needed(frame_bgr: np.ndarray) -> np.ndarray:
     return cv2.resize(frame_bgr, (_MAX_FRAME_WIDTH, round(height * scale)), interpolation=cv2.INTER_AREA)
 
 
+def warm_up() -> None:
+    """FaceMesh의 TFLite(XNNPACK) 모델을 미리 초기화해둔다.
+
+    FaceMesh는 Whisper처럼 앱 시작 시 미리 로드해두지 않으면, 첫 실제 요청에서
+    델리게이트 컴파일 비용(실측 10초 이상)을 그대로 떠안는다. 그 요청이 전시회
+    첫 방문객일 수 있으므로, 서버 기동 시 더미 프레임 1장으로 미리 초기화해둔다.
+    """
+    dummy_frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    with _face_mesh_solution.FaceMesh(static_image_mode=False, max_num_faces=1) as face_mesh:
+        face_mesh.process(dummy_frame)
+
+
 def extract_raw_landmarks_from_video(video_bytes: bytes) -> list[list[list[float]]]:
     """웹캠 녹화 영상 파일에서 mediapipe(Python) FaceMesh로 프레임별 원본(정규화 이전) 468개
     랜드마크 좌표를 추출한다.
